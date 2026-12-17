@@ -45,6 +45,8 @@ function Deals() {
   const [priorityFilter, setPriorityFilter] = useState("");
   const [pipelineFilter, setPipelineFilter] = useState("");
   const [assignedUserFilter, setAssignedUserFilter] = useState("");
+  const [sortOrder, setSortOrder] = useState("newest");
+  const [dateRange, setDateRange] = useState({ start: "", end: "" });
 
   // KPI Metrics
   const [metrics, setMetrics] = useState({
@@ -70,6 +72,14 @@ function Deals() {
   const isAdmin = currentUser?.role === "admin";
   const canImportDeals = currentUser?.role === "admin" || currentUser?.role === "coworker";
 
+  const getDealTimestamp = (deal) => {
+    const raw =
+      deal?.creation_date || deal?.created_at || deal?.last_updated || deal?.close_date;
+    if (!raw) return null;
+    const ms = new Date(raw).getTime();
+    return Number.isNaN(ms) ? null : ms;
+  };
+
   // =====================================================
   // FETCH DEALS
   // =====================================================
@@ -78,24 +88,62 @@ function Deals() {
       try {
         setLoading(true);
 
+        const isClientDateOrSort = sortOrder !== "newest" || Boolean(dateRange.start);
+        const effectiveEndDate = dateRange.end || dateRange.start;
+
         const params = {
-          page,
-          limit: currentLimit,
+          page: isClientDateOrSort ? 1 : page,
+          limit: isClientDateOrSort ? 1000 : currentLimit,
           search: search.trim() || undefined,
           stage: stageFilter || undefined,
           priority: priorityFilter || undefined,
           pipeline_id: pipelineFilter || undefined,
           assign_to: isAdmin && assignedUserFilter ? assignedUserFilter : undefined,
+          sort: sortOrder !== "newest" ? sortOrder : undefined,
+          start_date: dateRange.start || undefined,
+          end_date: effectiveEndDate || undefined,
         };
 
         const response = await api.get("/deals", { params });
-        const fetchedDeals = response.data?.deals || [];
+        const fetchedDeals = Array.isArray(response.data?.deals) ? response.data.deals : [];
         const paginationInfo = response.data?.pagination || {};
 
-        setDeals(Array.isArray(fetchedDeals) ? fetchedDeals : []);
-        setTotalPages(paginationInfo.totalPages || 1);
-        setTotalDeals(paginationInfo.totalDeals ?? fetchedDeals.length ?? 0);
-        setCurrentPage(paginationInfo.currentPage || page);
+        if (isClientDateOrSort) {
+          let processed = [...fetchedDeals];
+
+          if (dateRange.start) {
+            const startMs = new Date(`${dateRange.start}T00:00:00`).getTime();
+            const endMs = new Date(`${effectiveEndDate}T23:59:59.999`).getTime();
+            processed = processed.filter((deal) => {
+              const ts = getDealTimestamp(deal);
+              return ts !== null && ts >= startMs && ts <= endMs;
+            });
+          }
+
+          processed.sort((a, b) => {
+            const aTs = getDealTimestamp(a);
+            const bTs = getDealTimestamp(b);
+            if (aTs === null && bTs === null) return 0;
+            if (aTs === null) return 1;
+            if (bTs === null) return -1;
+            return sortOrder === "oldest" ? aTs - bTs : bTs - aTs;
+          });
+
+          const computedTotalDeals = processed.length;
+          const computedTotalPages = Math.max(1, Math.ceil(computedTotalDeals / currentLimit));
+          const safePage = Math.min(page, computedTotalPages);
+          const startIdx = (safePage - 1) * currentLimit;
+
+          setDeals(processed.slice(startIdx, startIdx + currentLimit));
+          setTotalPages(computedTotalPages);
+          setTotalDeals(computedTotalDeals);
+          setCurrentPage(safePage);
+        } else {
+          setDeals(fetchedDeals);
+          setTotalPages(paginationInfo.totalPages || 1);
+          setTotalDeals(paginationInfo.totalDeals ?? fetchedDeals.length ?? 0);
+          setCurrentPage(paginationInfo.currentPage || page);
+        }
 
         if (response.data?.metrics) {
           setMetrics(response.data.metrics);
@@ -120,6 +168,8 @@ function Deals() {
       priorityFilter,
       pipelineFilter,
       assignedUserFilter,
+      sortOrder,
+      dateRange,
       isAdmin,
     ]
   );
@@ -271,6 +321,8 @@ function Deals() {
     setPriorityFilter("");
     setPipelineFilter("");
     setAssignedUserFilter("");
+    setSortOrder("newest");
+    setDateRange({ start: "", end: "" });
     setCurrentPage(1);
   };
 
@@ -512,6 +564,16 @@ function Deals() {
             setCurrentPage(1);
           }}
           users={users}
+          sortOrder={sortOrder}
+          setSortOrder={(v) => {
+            setSortOrder(v);
+            setCurrentPage(1);
+          }}
+          dateRange={dateRange}
+          setDateRange={(range) => {
+            setDateRange(range);
+            setCurrentPage(1);
+          }}
           onReset={handleResetFilters}
           isAdmin={isAdmin}
           view={view}
